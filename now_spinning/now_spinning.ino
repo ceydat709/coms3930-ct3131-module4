@@ -1,64 +1,50 @@
 /**************************************************************************
-  Now Spinning — a record-player concert notifier
-  LILYGO T-Display (ESP32) + SG90/Miuzei MS18 servo on pin 27
-
-    - Connects to WiFi, asks SeatGeek for the next indie/pop concerts near NYC.
-    - Cozy display: spinning record graphic, artist (auto-fit), venue, date,
-      countdown pill. On-screen record actually rotates.
-    - Servo (the real record) sways; closer show = faster. Day of = "TONIGHT".
-    - LEFT (GPIO 0) = next show   RIGHT (GPIO 35) = surprise me
-    - Falls back to baked-in shows if WiFi/API fails.
-
-  NOTE: use a phone hotspot (Maximize Compatibility ON) — campus WiFi won't work.
+  Now Spinning
+  Fetch upcoming concerts in NYC from the SeatGeek API
+  
+  To view the next concert, press either button on the LILYGO 
 **************************************************************************/
-
 #include "TFT_eSPI.h"
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
-#include <ArduinoJson.h>   // Benoit Blanchon's library (v7) - install via Library Manager
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
 #include <ESP32Servo.h>
 #include <time.h>
 #include <math.h>
 
-// ------------------- THINGS YOU EDIT -------------------
-const char* ssid     = "iPhone";
+const char* ssid = "iPhone";
 const char* password = "ceyda2024";
 
 const char* SG_CLIENT_ID = "NjM4NjY0ODN8MTc5NjA5MzgxMS4wNTc4MDM5";
-const char* CITY         = "New York";
+const char* CITY = "New York";
 
-// -------------------- PINS / SERVO ---------------------
+#define BUTTON_LEFT  0
+#define BUTTON_RIGHT 35
+
 #define PIN_SG90      27
-#define BUTTON_LEFT   0
-#define BUTTON_RIGHT  35
-#define PWM_FREQ_HZ   50
+#define PWM_FREQ_HZ   50    // PWM signal frequency required for sg90 servos
 #define PULSE_MIN_US  500
 #define PULSE_MAX_US  2400
 
-Servo servo;
+volatile bool leftButtonPressed = false;
+volatile bool rightButtonPressed = false;
+volatile unsigned long lastLeftMs = 0, lastRightMs = 0;
+
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
+Servo servo;
 
-// cozy palette (set in setup)
 uint16_t C_BG, C_CREAM, C_GOLD, C_ORANGE, C_VINYL, C_LABEL, C_GROOVE, C_DIM, C_PILL, C_NOTCH;
 
-// per-show accent colors (cozy / bedroom-pop); each show uses the next one
+// per-show colors
 const int NACC = 8;
 const uint8_t accR[NACC] = {234, 221, 226, 150, 176, 210,  96, 236};
 const uint8_t accG[NACC] = {150, 128, 182, 182, 152, 120, 172, 138};
 const uint8_t accB[NACC] = { 70, 138,  96, 140, 212,  92, 168, 112};
 uint16_t ACC[NACC], ACC_DIM[NACC];
 
-volatile bool leftButtonPressed  = false;
-volatile bool rightButtonPressed = false;
-volatile unsigned long lastLeftMs = 0, lastRightMs = 0;
-
-// forward declarations (IRAM_ATTR confuses the IDE's auto-prototype step)
-void IRAM_ATTR pressedLeftButton();
-void IRAM_ATTR pressedRightButton();
-
-// ----------------- SHOW DATA ---------------------------
+// show data
 const int MAX_SHOWS = 8;
 String showName[MAX_SHOWS];
 String showVenue[MAX_SHOWS];
@@ -66,18 +52,22 @@ String showDate[MAX_SHOWS];
 int    showCount = 0;
 int    idx = 0;
 
-// ----------------- SERVO + ANIMATION -------------------
+// servo + animation
 int   swayAngle = 90, swayDir = 1;
-const int SWAY_MIN = 15, SWAY_MAX = 165;   // big dramatic swing (nearly the servo's full range)
+const int SWAY_MIN = 15, SWAY_MAX = 165;  
 unsigned long lastStepMs = 0, lastFrameMs = 0;
-float recAngle = 0;                         // on-screen record spin
+float recAngle = 0;  
 
-// =======================================================
+// forward declarations
+void IRAM_ATTR pressedLeftButton();
+void IRAM_ATTR pressedRightButton();
+
 void setup() {
   Serial.begin(115200);
 
+  // setup our display
   tft.init();
-  tft.setRotation(1);
+  tft.setRotation(1);  // 1 = landscape, 2 = portrait
   C_BG     = tft.color565(26, 22, 20);
   C_CREAM  = tft.color565(244, 232, 208);
   C_GOLD   = tft.color565(214, 170, 108);
@@ -95,140 +85,118 @@ void setup() {
   tft.fillScreen(C_BG);
   spr.createSprite(tft.width(), tft.height());
 
+  Serial.print("display dimensions: ");
+  Serial.print(tft.width());
+  Serial.print(" x ");
+  Serial.println(tft.height());
+
+  // setup our servo
   ESP32PWM::allocateTimer(0);
   servo.setPeriodHertz(PWM_FREQ_HZ);
   servo.attach(PIN_SG90, PULSE_MIN_US, PULSE_MAX_US);
   servo.write(90);
 
-  pinMode(BUTTON_LEFT, INPUT_PULLUP);
-  pinMode(BUTTON_RIGHT, INPUT);   // GPIO35 is input-only, no internal pull-up; T-Display has an external one
-  attachInterrupt(digitalPinToInterrupt(BUTTON_LEFT),  pressedLeftButton,  FALLING);
-  attachInterrupt(digitalPinToInterrupt(BUTTON_RIGHT), pressedRightButton, FALLING);
-
+  // connect to wifi
   message("Connecting to WiFi...");
   WiFi.begin(ssid, password);
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { delay(500); Serial.print("."); }
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
+    delay(1000);
+    Serial.println("Connecting to WiFi...");
+  }
 
+  // fetch shows once we are online (sync the clock first for the countdown)
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\nWiFi connected: " + WiFi.localIP().toString());
+    Serial.print("Connected to WiFi network with IP Address: ");
+    Serial.println(WiFi.localIP());
     configTzTime("EST5EDT,M3.2.0,M11.1.0", "pool.ntp.org", "time.nist.gov");
     delay(1500);
     message("Finding shows...");
     fetchShows();
   } else {
-    Serial.println("\nNo WiFi - using fallback shows");
+    Serial.println("WiFi not connected");
     loadFallback();
   }
+
+  // setup our buttons
+  pinMode(BUTTON_LEFT, INPUT_PULLUP);
+  pinMode(BUTTON_RIGHT, INPUT);  
+  attachInterrupt(digitalPinToInterrupt(BUTTON_LEFT), pressedLeftButton, FALLING);
+  attachInterrupt(digitalPinToInterrupt(BUTTON_RIGHT), pressedRightButton, FALLING);
 }
 
-// =======================================================
-void loop() {
-  if (leftButtonPressed)  { leftButtonPressed  = false; if (showCount) { idx = (idx + 1) % showCount; quickSpin(); } }
-  if (rightButtonPressed) {
-    rightButtonPressed = false;
-    if (showCount > 1) { int n; do { n = random(showCount); } while (n == idx); idx = n; quickSpin(); }
-    else if (showCount) { quickSpin(); }
-  }
-
-  // servo sway
-  int stepDelay = swaySpeed();
-  if (millis() - lastStepMs >= (unsigned long)stepDelay) {
-    lastStepMs = millis();
-    swayAngle += swayDir;
-    if (swayAngle >= SWAY_MAX || swayAngle <= SWAY_MIN) swayDir = -swayDir;
-    servo.write(swayAngle);
-  }
-
-  // animate the screen ~17 fps (spins the on-screen record)
-  if (millis() - lastFrameMs >= 58) {
-    lastFrameMs = millis();
-    recAngle += 0.22;
-    render();
-  }
-}
-
-bool clockReady() { return time(nullptr) > 1735689600; }
-
-int swaySpeed() {
-  if (showCount == 0 || !clockReady()) return 30;
-  long d = daysUntil(showDate[0]);
-  if (d <= 0) return 6;
-  return constrain(8 + (int)d * 4, 8, 130);
-}
-
-void quickSpin() {
-  for (int i = 0; i < 2; i++) {
-    for (int a = 60; a <= 120; a += 6) { servo.write(a); delay(6); }
-    for (int a = 120; a >= 60; a -= 6) { servo.write(a); delay(6); }
-  }
-  servo.write(swayAngle);
-}
-
-// =======================================================
 void fetchShows() {
-  WiFiClientSecure client; client.setInsecure();
+  WiFiClientSecure client;
+  client.setInsecure(); 
   HTTPClient http;
 
+  // Build the request URL
   String url = "https://api.seatgeek.com/2/events";
   url += "?type=concert";
   url += "&venue.city=" + urlEncode(CITY);
   url += "&datetime_utc.gte=" + todayDate();
   url += "&sort=datetime_utc.asc";
-  url += "&per_page=10";  // pull extra so there's enough left after de-duping artists
+  url += "&per_page=10";  // pull extra so enough left after de-duping artists
   url += "&client_id=" + String(SG_CLIENT_ID);
-
   Serial.println("GET " + url);
   http.begin(client, url);
-  int code = http.GET();
-  Serial.printf("HTTP code: %d\n", code);
-  if (code != 200) { Serial.println("-> non-200, using fallback"); http.end(); loadFallback(); return; }
 
-  // Let HTTPClient de-chunk the response into a String (this is what worked at
-  // per_page=3). Then parse with a FILTER so only the 4 fields we draw survive -
-  // the parsed document stays a few KB no matter how big the raw body is.
-  String body = http.getString();
-  http.end();
-  Serial.printf("body: %d bytes | free heap: %d\n", body.length(), ESP.getFreeHeap());
+  int httpResponseCode = http.GET();
 
-  JsonDocument filter;
-  filter["events"][0]["short_title"]    = true;
-  filter["events"][0]["title"]          = true;
-  filter["events"][0]["datetime_local"] = true;
-  filter["events"][0]["venue"]["name"]  = true;
+  // Check response
+  if (httpResponseCode > 0) {
+    String response = http.getString();
+    Serial.printf("HTTP code: %d | %d bytes | free heap: %d\n",
+                  httpResponseCode, response.length(), ESP.getFreeHeap());
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, body, DeserializationOption::Filter(filter));
-  if (err) { Serial.print("-> parse failed: "); Serial.println(err.c_str()); loadFallback(); return; }
+    JsonDocument filter;
+    filter["events"][0]["short_title"]    = true;
+    filter["events"][0]["title"]          = true;
+    filter["events"][0]["datetime_local"] = true;
+    filter["events"][0]["venue"]["name"]  = true;
 
-  JsonArray events = doc["events"].as<JsonArray>();
-  Serial.printf("events in response: %d\n", events.size());
-  showCount = 0;
-  for (JsonObject e : events) {
-    if (showCount >= MAX_SHOWS) break;
-    const char* nm = e["short_title"] | "";
-    if (strlen(nm) == 0) nm = e["title"] | "Unknown";
-    String name = String(nm);
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, response, DeserializationOption::Filter(filter));
+    if (err) {
+      Serial.println("Parsing input failed!");
+      http.end();
+      loadFallback();
+      return;
+    }
 
-    // skip repeat artists (a residency lists the same act on many nights)
-    bool dup = false;
-    for (int j = 0; j < showCount; j++)
-      if (showName[j].equalsIgnoreCase(name)) { dup = true; break; }
-    if (dup) { Serial.printf("skip dup: %s\n", name.c_str()); continue; }
+    JsonArray events = doc["events"].as<JsonArray>();
+    showCount = 0;
+    for (JsonObject e : events) {
+      if (showCount >= MAX_SHOWS) break;
+      const char* nm = e["short_title"] | "";
+      if (strlen(nm) == 0) nm = e["title"] | "Unknown";
+      String name = String(nm);
 
-    const char* dt    = e["datetime_local"] | "";
-    const char* venue = e["venue"]["name"]  | "Venue TBA";
-    showName[showCount]  = name;
-    showVenue[showCount] = String(venue);
-    showDate[showCount]  = String(dt).substring(0, 10);
-    Serial.printf("show %d: %s @ %s (%s)\n", showCount,
-                  showName[showCount].c_str(), showVenue[showCount].c_str(),
-                  showDate[showCount].c_str());
-    showCount++;
+      // skip repeat artists
+      bool dup = false;
+      for (int j = 0; j < showCount; j++)
+        if (showName[j].equalsIgnoreCase(name)) { dup = true; break; }
+      if (dup) { Serial.printf("skip dup: %s\n", name.c_str()); continue; }
+
+      const char* dt    = e["datetime_local"] | "";
+      const char* venue = e["venue"]["name"]  | "Venue TBA";
+      showName[showCount]  = name;
+      showVenue[showCount] = String(venue);
+      showDate[showCount]  = String(dt).substring(0, 10);
+      Serial.printf("show %d: %s @ %s (%s)\n", showCount,
+                    showName[showCount].c_str(), showVenue[showCount].c_str(),
+                    showDate[showCount].c_str());
+      showCount++;
+    }
+    if (showCount == 0) loadFallback();
+    idx = 0;
+
+    http.end();
+  } else {
+    Serial.println("HTTP request failed");
+    http.end();
+    loadFallback();
   }
-  if (showCount == 0) loadFallback();
-  idx = 0;
 }
 
 void loadFallback() {
@@ -239,9 +207,6 @@ void loadFallback() {
   showCount = 3; idx = 0;
 }
 
-// =======================================================
-// COZY DISPLAY
-// cozy dark background with a gentle wash of the current show's color
 void drawBgGradient(int ai) {
   int w = tft.width(), h = tft.height();
   float br = accR[ai] * 0.26f, bg = accG[ai] * 0.22f, bb = accB[ai] * 0.26f;
@@ -262,19 +227,17 @@ void render() {
 
   drawBgGradient(ai);
 
-  // ---- spinning record on the right ----
+  // spinning record on the right
   int cx = w - 48, cy = h / 2 + 4, R = 45;
-  spr.fillCircle(cx, cy, R + 3, acc);             // colored platter ring (per show)
+  spr.fillCircle(cx, cy, R + 3, acc); 
   spr.fillCircle(cx, cy, R, C_VINYL);
   for (int g = R - 6; g > 17; g -= 6) spr.drawCircle(cx, cy, g, C_GROOVE);
-  spr.fillCircle(cx, cy, 15, acc);                // label in this show's color
-  // rotating notch so it looks like it's spinning
+  spr.fillCircle(cx, cy, 15, acc);
   int nx = cx + (int)(cos(recAngle) * 12);
   int ny = cy + (int)(sin(recAngle) * 12);
-  spr.drawLine(cx, cy, nx, ny, C_VINYL);
-  spr.fillCircle(cx, cy, 3, C_VINYL);             // center hole
-  // little tonearm
-  spr.drawLine(w - 5, 9, cx + 9, cy - 9, C_DIM);
+  spr.drawLine(cx, cy, nx, ny, C_VINYL);   
+  spr.fillCircle(cx, cy, 3, C_VINYL);    
+  spr.drawLine(w - 5, 9, cx + 9, cy - 9, C_DIM);  
   spr.fillRect(cx + 5, cy - 13, 7, 5, C_DIM);
 
   if (showCount == 0) {
@@ -285,21 +248,21 @@ void render() {
     return;
   }
 
-  int maxW = cx - R - 16;            // text room before the record
+  int maxW = cx - R - 16;    
   spr.setTextDatum(TL_DATUM);
 
-  // header (this show's color)
+  // header
   spr.setTextColor(acc);
   spr.drawString("NOW PLAYING", 10, 8, 2);
 
-  // artist name, auto-fit (transparent so the gradient shows through)
+  // artist name auto-fits
   spr.setTextColor(C_CREAM);
   if (spr.textWidth(showName[idx], 4) <= maxW) {
     spr.drawString(showName[idx], 10, 26, 4);
   } else if (spr.textWidth(showName[idx], 2) <= maxW) {
-    spr.drawString(showName[idx], 10, 30, 2);     // smaller font
+    spr.drawString(showName[idx], 10, 30, 2);    
   } else {
-    spr.drawString(clip(showName[idx], maxW, 2), 10, 30, 2);  // trim + ".."
+    spr.drawString(clip(showName[idx], maxW, 2), 10, 30, 2);
   }
 
   // venue
@@ -331,13 +294,14 @@ void render() {
   }
   spr.setTextDatum(TL_DATUM);
 
-  // position dots (active = this show's color)
+  // position dots
   for (int i = 0; i < showCount; i++)
     spr.fillCircle(14 + i * 10, h - 6, 2, (i == idx) ? acc : C_GROOVE);
 
   spr.pushSprite(0, 0);
 }
 
+// draw a status message
 void message(const char* msg) {
   spr.fillSprite(C_BG);
   spr.setTextColor(C_CREAM, C_BG);
@@ -346,11 +310,26 @@ void message(const char* msg) {
   spr.pushSprite(0, 0);
 }
 
-// =======================================================
-void IRAM_ATTR pressedLeftButton()  { unsigned long t = millis(); if (t - lastLeftMs  > 250) { leftButtonPressed  = true; lastLeftMs  = t; } }
-void IRAM_ATTR pressedRightButton() { unsigned long t = millis(); if (t - lastRightMs > 250) { rightButtonPressed = true; lastRightMs = t; } }
+// clock set by NTP
+bool clockReady() { return time(nullptr) > 1735689600; }
 
-// trim a string with ".." until it fits maxW at the given font
+// how long to pause between servo steps
+int swaySpeed() {
+  if (showCount == 0 || !clockReady()) return 30;
+  long d = daysUntil(showDate[0]);
+  if (d <= 0) return 6;
+  return constrain(8 + (int)d * 4, 8, 130);
+}
+
+// a quick spin when show changes
+void quickSpin() {
+  for (int i = 0; i < 2; i++) {
+    for (int a = 60; a <= 120; a += 6) { servo.write(a); delay(6); }
+    for (int a = 120; a >= 60; a -= 6) { servo.write(a); delay(6); }
+  }
+  servo.write(swayAngle);
+}
+
 String clip(String s, int maxW, int font) {
   if (spr.textWidth(s, font) <= maxW) return s;
   while (s.length() > 1 && spr.textWidth(s + "..", font) > maxW) s.remove(s.length() - 1);
@@ -387,4 +366,36 @@ String urlEncode(String s) {
   String out = "";
   for (unsigned int i = 0; i < s.length(); i++) { char c = s[i]; out += (c == ' ') ? "%20" : String(c); }
   return out;
+}
+
+void IRAM_ATTR pressedLeftButton()  { unsigned long t = millis(); if (t - lastLeftMs  > 250) { leftButtonPressed  = true; lastLeftMs  = t; } }
+void IRAM_ATTR pressedRightButton() { unsigned long t = millis(); if (t - lastRightMs > 250) { rightButtonPressed = true; lastRightMs = t; } }
+
+void loop() {
+  // next show when the left button is pressed anda random one on the right
+  if (leftButtonPressed) {
+    leftButtonPressed = false;
+    if (showCount) { idx = (idx + 1) % showCount; quickSpin(); }
+  }
+  if (rightButtonPressed) {
+    rightButtonPressed = false;
+    if (showCount > 1) { int n; do { n = random(showCount); } while (n == idx); idx = n; quickSpin(); }
+    else if (showCount) { quickSpin(); }
+  }
+
+  // servo sway
+  int stepDelay = swaySpeed();
+  if (millis() - lastStepMs >= (unsigned long)stepDelay) {
+    lastStepMs = millis();
+    swayAngle += swayDir;
+    if (swayAngle >= SWAY_MAX || swayAngle <= SWAY_MIN) swayDir = -swayDir;
+    servo.write(swayAngle);
+  }
+
+  // animate the screen
+  if (millis() - lastFrameMs >= 58) {
+    lastFrameMs = millis();
+    recAngle += 0.22;
+    render();
+  }
 }
