@@ -28,6 +28,10 @@ Other:
 
 <img width="356" height="195" alt="SG90 servo pinout" src="https://github.com/user-attachments/assets/196472d7-5cfb-460a-9d6c-6072520a45c5" />
 
+### Setup
+1. Download the Arduino IDE [here](https://www.arduino.cc/en/software)
+2. Install ESP32 board support by following the instructions [here](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
+
 ### Install
 1. Clone the GitHub repository
 2. Open `now_spinning/now_spinning.ino` in the Arduino IDE
