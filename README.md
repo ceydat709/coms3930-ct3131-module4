@@ -1,55 +1,66 @@
-## Now Spinning - Module 4 ##
+# Now Spinning - Module 4
 
 ## Project Summary
-This project is an 
+Now Spinning is a record-player-style concert notifier. It fetches upcoming concerts in New York City from the SeatGeek API. It is a 3D-printed record mounted on a servo rocking back and forth, and the closer the next show, the faster it rocks. The ESP-32 shows the artist, venue, and a countdown, and you can browse upcoming shows with the two ESP-32 buttons. It was inspired by wanting a cozy nudge to leave my room and go see live music.
 
-Link to blog: [blog post](https://ceydat709.github.io/coms3930-design-documentation/modules/module-2.html)
+Link to blog: [blog post](https://ceydat709.github.io/coms3930-design-documentation/modules/module-4.html)
 
 ## Project GIF
-![Ribbit & Throw demo](images/demo.gif)
+![Now Spinning demo](images/demo.gif)
 
 ## Source Code & Installation Instructions
 To recreate this project, you will need:
 
 Hardware:
-- LilyGo TTGO T-Display ESP32 (headers soldered)
+- LilyGo TTGO T-Display ESP32
 - USB-C cable
-- Female-to-male wires (5)
-- Jumper wires
-- Headers
+- SG90 (or Miuzei MS18) micro servo
+- Female-to-male jumper wires (3, for the servo)
+- A 3D-printed record horn and stand (STL files in `stl_files/`)
+
+Other: 
+- Paint
 
 ### Wiring
-- ESP32 3V → + rail, GND → – rail
-- Joystick: VRx → 39, VRy → 32, SW → 33, +5V → 3V, GND → GND
-- Potentiometer: middle → 36, outer legs → 3V and GND
-- Button: one side → 2, other side → GND
+- Servo signal (orange/white) -> GPIO 27
+- Servo power (red) -> 5V
+- Servo ground (brown/black) -> GND
+
+<img width="356" height="195" alt="SG90 servo pinout" src="https://github.com/user-attachments/assets/196472d7-5cfb-460a-9d6c-6072520a45c5" />
 
 ### Install
 1. Clone the GitHub repository
-2. Open `sensor-controller/sensor-controller.ino` in the Arduino IDE
-3. Plug in your TTGO T-Display with the USB-C cable
-4. Go to Tools > Board > esp32 and select `ESP32 Dev Module`
-5. Go to Tools > Port and select the port your board is on
-6. Click Upload to upload the sketch to your TTGO T-Display
-7. Close the Arduino Serial Monitor (only one program can use the port at a time)
-8. Open `processing/pottery_wheel/pottery_wheel.pde` in Processing
-9. Click Run and play (check list of ports printed in the console and change `Serial.list()[5]` to the number of your board's port)
+2. Open `now_spinning/now_spinning.ino` in the Arduino IDE
+3. Install the required libraries from the Arduino Library Manager (Tools > Manage Libraries): `TFT_eSPI` (configured for the LilyGo T-Display), `ArduinoJson` (v7, by Benoit Blanchon), and `ESP32Servo`
+4. Plug in your T-Display with the USB-C cable
+5. Go to Tools > Board > esp32 and select `ESP32 Dev Module`
+6. Go to Tools > Port and select your board's port
+7. Click Upload
+8. Open the Serial Monitor at 115200 baud to watch it connect and fetch shows
+
+### Config
+The file in this repo is set to my own settings, so near the top of the sketch change:
+- `ssid` / `password` to your WiFi network. If your WiFi is spotty or has sign-in issues, use a phone hotspot instead.
+- `SG_CLIENT_ID` to your free SeatGeek client ID. Register an app at the [SeatGeek developer portal](https://developer.seatgeek.com/login) to get one.
+- `CITY` to your city
+
+After connecting, the board syncs the time over NTP, which it needs for the countdown.
 
 ### Controls
-- Joystick up/down: move your hands up and down the clay
-- Joystick left/right: push the clay in / pull it out
-- Potentiometer: wheel speed
-- Button: next step (place clay, shape, open the top, fire)
-- Joystick press: try a new glaze after firing
+- Left button (GPIO 0): next show
+- Right button (GPIO 35): jump to a random show
+- If WiFi or the API is unavailable, it falls back to a few built-in shows so the display is never empty
 
-### Presentation
-For the class showcase, the breadboard was placed inside a paper controller and the ESP32 was plugged into the laptop running the Processing sketch.
+## How It Works
+Connects to WiFi, syncs the time over NTP, then pulls upcoming NYC concerts from the SeatGeek API. It keeps just the artist, venue, and date (dropping duplicate acts) and maps the days until the next show to how fast the servo rocks the record.
+
+## Presentation
+For the class demo, the ESP32 ran on a phone hotspot with the 3D-printed record mounted on the servo horn, so it rocked in real time while showing upcoming shows on the display.
 
 ## References / Acknowledgments
-- [Processing Serial library](https://processing.org/reference/libraries/serial/index.html)
-- [coms3930-serial](https://github.com/ttseng/coms3930-serial) example code from class
-- Border inspiration from [Pinterest](https://www.pinterest.com/pin/1073967842365902718/)
-- Math used for the clay
-    - Shaping: rings close to the hands change the most using `closeness = max(0, 1 - abs(i - handRing) / 4.0)`
-    - Smoothing: each ring is blended toward the rings above and below it with [linear interpolation](https://en.wikipedia.org/wiki/Linear_interpolation) (`lerp()`)
- - Claude Code Opus 5.5 (AI support mentioned on blog page)
+- [SeatGeek Platform API](https://platform.seatgeek.com/)
+- [TFT_eSPI library](https://github.com/Bodmer/TFT_eSPI)
+- [ArduinoJson](https://arduinojson.org/)
+- [ESP32Servo](https://github.com/madhephaestus/ESP32Servo)
+- Servo starter code provided in class by Professor Tseng
+- Claude Code Opus 5.5 (AI support mentioned on blog page)
