@@ -1,28 +1,37 @@
 /**************************************************************************
-  Now Spinning
-  Fetch upcoming concerts in NYC from SeatGeek API 
+  Now Spinning — a record-player concert notifier
+  LILYGO T-Display (ESP32) + SG90/Miuzei MS18 servo on pin 27
 
-  To fetch concerts, plug in ESP-32 and press either button to view distinct concerts.
+    - Connects to WiFi, asks SeatGeek for the next indie/pop concerts near NYC.
+    - Cozy display: spinning record graphic, artist (auto-fit), venue, date,
+      countdown pill. On-screen record actually rotates.
+    - Servo (the real record) sways; closer show = faster. Day of = "TONIGHT".
+    - LEFT (GPIO 0) = next show   RIGHT (GPIO 35) = surprise me
+    - Falls back to baked-in shows if WiFi/API fails.
+
+  NOTE: use a phone hotspot (Maximize Compatibility ON) — campus WiFi won't work.
 **************************************************************************/
 
 #include "TFT_eSPI.h"
 #include <WiFi.h>
-#include <HTTPClient.h>
-#include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>   // Benoit Blanchon's library (v7) - install via Library Manager
 #include <ESP32Servo.h>
 #include <time.h>
 #include <math.h>
 
+// ------------------- THINGS YOU EDIT -------------------
 const char* ssid     = "iPhone";
 const char* password = "ceyda2024";
 
 const char* SG_CLIENT_ID = "NjM4NjY0ODN8MTc5NjA5MzgxMS4wNTc4MDM5";
 const char* CITY         = "New York";
 
+// -------------------- PINS / SERVO ---------------------
+#define PIN_SG90      27
 #define BUTTON_LEFT   0
 #define BUTTON_RIGHT  35
-#define PIN_SG90      27
 #define PWM_FREQ_HZ   50
 #define PULSE_MIN_US  500
 #define PULSE_MAX_US  2400
@@ -31,9 +40,10 @@ Servo servo;
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
 
+// cozy palette (set in setup)
 uint16_t C_BG, C_CREAM, C_GOLD, C_ORANGE, C_VINYL, C_LABEL, C_GROOVE, C_DIM, C_PILL, C_NOTCH;
 
-// per-show colors 
+// per-show accent colors (cozy / bedroom-pop); each show uses the next one
 const int NACC = 8;
 const uint8_t accR[NACC] = {234, 221, 226, 150, 176, 210,  96, 236};
 const uint8_t accG[NACC] = {150, 128, 182, 182, 152, 120, 172, 138};
