@@ -67,4 +67,5 @@ For the class demo, the ESP32 ran on a phone hotspot with the 3D-printed record 
 - [ArduinoJson](https://arduinojson.org/)
 - [ESP32Servo](https://github.com/madhephaestus/ESP32Servo)
 - [Servo starter code provided in COMSBC3930](https://comsbc3930-fall-2026.notion.site/Lab-5-Web-APIs-41d350cc6f0580e0bc1cfbdd05e37823)
+- Wiring photo from lecture slide 18
 - Claude Code Opus 5.5 (AI support mentioned on blog page)
